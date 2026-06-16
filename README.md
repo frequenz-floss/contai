@@ -246,6 +246,11 @@ You can define environment variables in the container by writing to a
 standard [docker `--env-file`
 format](https://docs.docker.com/reference/cli/docker/container/run/#env).
 
+To set variables with shell code instead, for example to add a directory to
+`PATH`, write a `.profile` file in the container home
+(`~/.local/share/contai/home/.profile`). `contai` loads it with `sh` at every
+start, before running the tool.
+
 ## Extra Docker Run Options
 
 Arbitrary `docker run` options can be added in
