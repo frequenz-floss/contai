@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+umask 077
+
+# Makes the gpg of the AI container use the gpg-agent of the sidecar.
+
+socket=/run/contai/gpg/S.gpg-agent
+
+if ! command -v gpg > /dev/null 2>&1; then
+	echo "gpg: gpg isn't installed, rebuild the image of contai" >&2
+	exit 1
+fi
+
+if ! test -S "$socket"; then
+	echo "gpg: there is no socket in $socket" >&2
+	exit 1
+fi
+
+gpg_home=$(gpgconf --list-dirs homedir)
+socket_dir=$(gpgconf --list-dirs socketdir)
+
+mkdir -p "$gpg_home" "$socket_dir"
+
+# GnuPG accepts a file with the path of the real socket in place of a socket.
+# Other sessions share this directory, so replace the file in one step. This
+# also replaces a socket left by a local agent.
+redirect=$(mktemp "$socket_dir/.contai-gpg.XXXXXX")
+trap 'rm -f "$redirect"' EXIT
+printf '%%Assuan%%\nsocket=%s\n' "$socket" > "$redirect"
+mv -f "$redirect" "$socket_dir/S.gpg-agent"
+
+# If the sidecar isn't reachable, gpg would start a local agent without keys and
+# replace the file above. The empty line is in case the last one is incomplete.
+if ! grep -qs '^[[:space:]]*no-autostart' "$gpg_home/gpg.conf"; then
+	printf '\nno-autostart\n' >> "$gpg_home/gpg.conf"
+fi

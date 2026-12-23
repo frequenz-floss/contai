@@ -1,0 +1,2 @@
+# The restricted socket of gpg-agent. Connecting to it works on a read-only mount.
+--volume=contai-gpg-sock:/run/contai/gpg:ro
