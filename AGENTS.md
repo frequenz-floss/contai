@@ -25,8 +25,9 @@ contai/
 ├── Dockerfile             # Container definition with dev tools
 ├── build.sh               # Build script with user permission handling
 ├── contai                 # Container runner script
-├── contai-bootstrap       # Runtime container bootstrap for RTK setup
+├── contai-bootstrap       # Runtime container bootstrap: RTK setup, sidecar hooks
 ├── contai-oauth           # Completes browser logins from inside the container
+├── contai-sidecar         # Manages the user-defined sidecars, on the host
 ├── requirements-pre-commit.txt  # pre-commit itself, pinned
 └── agent-instructions.md  # Global agent instructions for end users
 ```
@@ -64,6 +65,9 @@ This project has no test suite. Changes should be verified by:
 6. Verifying RTK bootstrap writes the expected runtime config for shipped tools
 7. Verifying a browser login works, for a configured MCP server that needs OAuth:
    `./contai contai-oauth opencode mcp auth <server>`
+8. Verifying sidecars work, with the `hello` example in the README:
+   `./contai curl http://hello:8080/`, both when it has to start and when it's
+   already running
 
 ## Linting
 
@@ -249,6 +253,8 @@ The container uses these host directories:
 - `~/.local/share/contai/env.list`: Environment variables for container
 - `~/.local/share/contai/docker-run-opts.list`: Extra `docker run` options, one
   argument per line, appended after contai's own (see README.md)
+- `~/.local/share/contai/sidecars/<name>/`: Sidecar definitions, trusted code
+  that runs on the host (see README.md)
 
 ## Adding New Features
 
@@ -280,6 +286,16 @@ changed init call only reaches existing homes with the next RTK release, so
 delete that file to test one.
 Users can opt in to telemetry separately with `contai rtk telemetry enable`
 from an interactive container.
+
+`contai-sidecar` is generic: anything specific to one sidecar belongs in the
+files of that sidecar. When changing it, keep these properties:
+- With `up --print-opts`, only options reach standard output, as `contai` adds
+  each line to `docker run`. Hooks and Compose write to standard error
+- A sidecar that already works doesn't load `env.sh`, which may prompt for a
+  secret. `down`, `status`, `opts` and `build` never load it
+- A failing sidecar never stops `contai`, and gets no options
+- `contai` finds it next to its own real path, never through `PATH` or the
+  current directory, and prints nothing about it when no sidecar is installed
 
 **Important**: When making any changes to the project, especially structural changes
 (adding/removing files, changing build process, modifying project conventions), update

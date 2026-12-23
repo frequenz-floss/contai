@@ -27,6 +27,9 @@ system (i.e. normal people).
   Node.js, and other essential tools
 - **On-demand Tool Installation**: Includes [pkgx](https://pkgx.dev/) for
   installing additional tools without root access
+- **Sidecars**: Starts your own containers next to the AI one, for example to
+  give it access to a service without giving it the credentials (see
+  [Sidecars](#sidecars))
 - **Symlink-friendly**: Can be symlinked as different tool names (e.g.,
   `opencode` symlink runs OpenCode directly)
 
@@ -36,6 +39,10 @@ On the host you need [Docker](https://docs.docker.com/engine/install/), usable
 by your own user, and `bash` for the `contai` script itself. Any version of
 bash will do, including the 3.2 that macOS still ships as `/bin/bash`. The
 other scripts are POSIX `sh`. Everything else lives inside the container.
+
+If you use [sidecars](#sidecars), you also need the [Docker Compose
+plugin](https://docs.docker.com/compose/install/) (`docker compose`, v2 or
+later).
 
 ## Build
 
@@ -73,9 +80,18 @@ mkdir -p ~/bin
 # Copy the contai script
 cp contai ~/bin/
 
+# Copy the script that manages sidecars, if you use them, next to contai
+cp contai-sidecar ~/bin/
+
 # Make sure ~/bin is in your PATH (add to ~/.bashrc or ~/.zshrc if needed)
 export PATH="$HOME/bin:$PATH"
 ```
+
+These scripts run on the host, outside the sandbox, so the AI container must not
+be able to change them. Don't start `contai` in the directory where they are
+installed, or in one that contains it, because the current directory is mounted
+writable. For the same reason, copy the scripts instead of linking to a clone of
+this repository where you also use AI tools.
 
 ### Optional: Create Symlinks for Direct Tool Access
 
@@ -311,6 +327,174 @@ Prefer `:ro` for anything the host executes. A writable mount lets whatever
 runs in the container replace a binary, a cached package or a sourced shell
 snippet that the host later runs, which defeats the point of the sandbox.
 
+## Sidecars
+
+A sidecar is a container that runs next to the AI container and offers it a
+service. It can hold something the AI container shouldn't have, such as a
+credential, and only expose what can be done with it.
+
+You define each sidecar with a directory,
+`~/.local/share/contai/sidecars/<name>/`, and it's enabled as long as the
+directory exists. `contai` starts the enabled sidecars before the AI container,
+and leaves them running for the next launch. If a sidecar fails, `contai` prints
+a warning and starts without it.
+
+This needs `contai-sidecar` installed in the same directory as the real `contai`
+script, and the Docker Compose plugin. If you are upgrading `contai`, run
+`./build.sh` again too, as older images ignore the `bootstrap` file of the
+sidecars.
+
+### Example
+
+This sidecar is a small HTTP service. Create it on the host:
+
+```sh
+sidecar=~/.local/share/contai/sidecars/hello
+mkdir -p "$sidecar"
+
+cat > "$sidecar/compose.yaml" << 'EOF'
+services:
+  hello:
+    container_name: contai-hello
+    image: busybox:1.37
+    command:
+      - sh
+      - -c
+      - echo "Hello from the sidecar" > /www/index.html &&
+        exec httpd -f -p 8080 -h /www
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+    init: true
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /www:size=1m,mode=1777,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 32
+    mem_limit: 32m
+EOF
+
+cat > "$sidecar/contai-opts.list" << 'EOF'
+# The network that Compose creates for this sidecar
+--network=contai-hello_default
+EOF
+```
+
+Then use it from the AI container, by the name of the service:
+
+```sh
+contai curl http://hello:8080/
+```
+
+### Writing a Sidecar
+
+The name of the directory can only have lowercase letters, digits, `_` and `-`,
+and must start with a letter or a digit. These are the files `contai` uses:
+
+| File               | Purpose                                                |
+| ------------------ | ------------------------------------------------------ |
+| `compose.yaml`     | The containers, for Docker Compose                     |
+| `contai-opts.list` | Optional. Options the AI container needs to reach them |
+| `env.sh`           | Optional. Sets variables for Compose, on the host      |
+| `post-up`          | Optional. Runs on the host at every launch             |
+| `bootstrap`        | Optional. Runs in the AI container at every start      |
+
+- `compose.yaml` must give the main container the name `contai-<name>`, with
+  `container_name`. If it has a health check, `contai` waits up to 30 seconds
+  for the container to be healthy. The Compose project is also called
+  `contai-<name>`, so its default network is `contai-<name>_default`. To build
+  an image with your own user, use the variables `CONTAI_UID`, `CONTAI_USER`,
+  `CONTAI_GID` and `CONTAI_GROUP` as build arguments. They have the same
+  defaults as in [Build](#build).
+- `contai-opts.list` has the same format as
+  [`docker-run-opts.list`](#extra-docker-run-options). Its options come before
+  the ones in that file.
+- `env.sh` is loaded with `sh` and `set -e` before Compose starts the
+  containers. It's skipped when the main container is already working, but not
+  while it's still starting. Export the variables that `compose.yaml` uses, for
+  example a secret from your keyring. If a command fails, the sidecar doesn't
+  start.
+- `post-up` must be executable. It runs once the sidecar works, even if it was
+  already running, and gets the ID of the main container as its first argument.
+  If it fails, the AI container starts without the options of the sidecar. The
+  variables from `env.sh` aren't available.
+- `bootstrap` must be executable. It runs before the tool, can't ask questions,
+  and is stopped after 60 seconds. If it fails, the tool starts anyway.
+
+For example, this `env.sh` gets a token from the keyring:
+
+```sh
+API_TOKEN=$(secret-tool lookup service my-api)
+export API_TOKEN
+```
+
+Set the variable before exporting it, as `export API_TOKEN=$(...)` hides a
+failing command. Then list only the variable name in the service:
+
+```yaml
+environment:
+  - API_TOKEN
+```
+
+Avoid `${API_TOKEN:?}`. It makes Compose fail when the variable isn't set, and
+`contai-sidecar down` doesn't load `env.sh`.
+
+### Managing Sidecars
+
+`contai-sidecar` acts on the sidecars you list, or on all of them:
+
+```sh
+contai-sidecar status        # Show the state of the main containers
+contai-sidecar up hello      # Start it without starting contai
+contai-sidecar down hello    # Stop and remove its containers
+contai-sidecar build hello   # Build its images
+contai-sidecar opts hello    # Show the options it adds to the AI container
+```
+
+`down` affects every open `contai` session. Changes to `contai-opts.list`,
+`post-up` and `bootstrap` apply at the next launch, but the containers don't
+change until you remove them. To update a whole sidecar:
+
+1. Close the sessions that use it.
+2. Run `contai-sidecar down <name>`.
+3. Replace its directory.
+4. Run `contai-sidecar build <name>`. The next launch starts it.
+
+To remove one, do the first two steps and delete its directory. Its images and
+volumes stay in Docker until you remove them.
+
+### Security and Limits
+
+- The files of a sidecar are code that you trust: they run on the host, with
+  your user. Never mount them, or the secrets they use, into the AI container.
+  The exception is `bootstrap`, which `contai` mounts read-only: the AI
+  container can read it, so don't put secrets in it.
+  Two checks catch the easy mistakes. `contai-sidecar` rejects a sidecar with
+  symbolic links, and when there is a `sidecars` directory, `contai` refuses to
+  start inside `~/.local/share/contai`, except in `home`.
+- `contai` doesn't check the directory where `contai` and `contai-sidecar` are
+  installed, so [don't start it there](#installation).
+- An image tag, such as `busybox:1.37` in the example, can point to a different
+  image later. To always use the same one, pin its digest with
+  `image: busybox:1.37@sha256:...`.
+- `contai` doesn't harden the sidecars. Each `compose.yaml` has to set its own
+  options, as the example does.
+- A secret passed through `env.sh` is stored in the configuration of the
+  container. Anyone who can use Docker on the host can see it with
+  `docker inspect`.
+- Anything on the network of a sidecar can use its service, if the service
+  doesn't ask for authentication. The network works in both directions, so the
+  sidecar can also reach the ports open in the AI container.
+- `contai` doesn't detect conflicts between sidecars, or between a sidecar and
+  your own options. For example, Docker refuses to start the AI container with
+  both `--network=host` and the network of a sidecar.
+- There is no locking, so starting `contai` twice at the same time may fail when
+  the sidecars aren't running yet.
+
 ## Known Issues
 
 * Tested almost exclusively with OpenCode for now.
@@ -321,8 +505,9 @@ snippet that the host later runs, which defeats the point of the sandbox.
   (including symlinks to the shipped tools)
 - [ ] Add pre-built images (needs some thought about how to deal with user IDs)
 - [ ] Add auto-image build when invoking `contai` if image is not found
-- [ ] Integrate with `docker-compose` for easier multi-container setups, for
-  cases where other services are needed, like MCP servers
+- [x] Integrate with Docker Compose for easier multi-container setups, for
+  cases where other services are needed, like MCP servers (see
+  [Sidecars](#sidecars))
 - [ ] Support forwarding environment variables from the current environment.
 - [ ] Add configuration file to be able to customize, for example:
 
