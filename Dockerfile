@@ -92,7 +92,7 @@ RUN curl -Ls https://pkgx.sh/$(uname)/$(uname -m) -o /usr/local/bin/pkgx && \
 RUN curl -L https://github.com/DavHau/nix-portable/releases/latest/download/nix-portable-$(uname -m) \
 	-o /usr/local/bin/nix-portable && chmod +x /usr/local/bin/nix-portable
 
-COPY --chmod=755 contai-bootstrap /usr/local/bin/contai-bootstrap
+COPY --chmod=755 contai-bootstrap contai-oauth /usr/local/bin/
 
 # $HOME has to be the very path the runner mounts the persistent home at, or
 # whatever a tool writes below it lands in the image and is gone on the next

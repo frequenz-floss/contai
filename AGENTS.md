@@ -26,6 +26,7 @@ contai/
 ├── build.sh               # Build script with user permission handling
 ├── contai                 # Container runner script
 ├── contai-bootstrap       # Runtime container bootstrap for RTK setup
+├── contai-oauth           # Completes browser logins from inside the container
 ├── requirements-pre-commit.txt  # pre-commit itself, pinned
 └── agent-instructions.md  # Global agent instructions for end users
 ```
@@ -61,6 +62,8 @@ This project has no test suite. Changes should be verified by:
 4. Verifying Claude Code is available to the mapped user: `./contai claude --version`
 5. Verifying binary-installed tools work: `./contai rtk --version`
 6. Verifying RTK bootstrap writes the expected runtime config for shipped tools
+7. Verifying a browser login works, for a configured MCP server that needs OAuth:
+   `./contai contai-oauth opencode mcp auth <server>`
 
 ## Linting
 

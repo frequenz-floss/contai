@@ -209,6 +209,36 @@ contai rtk telemetry enable
 This prompts for consent and stores the choice in the persistent container
 home. The automatic startup initialization remains non-interactive.
 
+## Logging In With a Browser
+
+Some tools log in through your browser (OAuth) and wait for it to come back to
+a port on the local machine. That fails with `contai`, because the browser runs
+on the host and the port is inside the container.
+
+Run the login command through `contai-oauth` to complete it. For example, for an
+MCP server called `my-server` in the OpenCode configuration:
+
+```sh
+contai contai-oauth opencode mcp auth my-server
+```
+
+It shows the login link and asks for an address. Open the link and approve the
+access. When the browser fails to load the next page, copy the full address of
+that page and paste it in the terminal. Then check the output of the command to
+see if the login worked, as some tools don't report a failure in any other way.
+The credentials are stored in the persistent home, so restart any tool that was
+already running to use them.
+
+If you are already logged in, log out first, for example with
+`contai opencode mcp logout my-server`. Otherwise the tool may ask whether to
+log in again, and `contai-oauth` can't answer questions.
+
+This works for commands that print the full login link, with a `redirect_uri`
+that returns to `localhost`, and that don't ask anything before that. Run it
+from the project directory if the server is configured there. If the command
+keeps running after the login is complete, for example because it is a server,
+stop it with `Ctrl-C`.
+
 ## Environment Variables
 
 You can define environment variables in the container by writing to a
@@ -280,25 +310,12 @@ snippet that the host later runs, which defeats the point of the sandbox.
 
 * Tested almost exclusively with OpenCode for now.
 
-* When configuring MCP servers that need OAuth, for example using
-  [`mcp-remote`](https://github.com/geelen/mcp-remote), for completing the
-  OAuth flow, you need to open a browser on your host machine. For now, you need
-  to run the OAuth flow outside the container, as the container does not
-  have access to your host's browser, and then copy the credentials manually.
-
-  For example:
-
-  ```sh
-  cp -r ~/.mcp-auth/* ~/.local/share/contai/home/.mcp-auth/
-  ```
-
 ## Roadmap
 
 - [ ] Add installer script and/or Debian package for easier installation
   (including symlinks to the shipped tools)
 - [ ] Add pre-built images (needs some thought about how to deal with user IDs)
 - [ ] Add auto-image build when invoking `contai` if image is not found
-- [ ] Find a way to complete OAuth flows from within the container
 - [ ] Integrate with `docker-compose` for easier multi-container setups, for
   cases where other services are needed, like MCP servers
 - [ ] Support forwarding environment variables from the current environment.

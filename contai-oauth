@@ -1,0 +1,153 @@
+#!/bin/sh
+set -eu
+
+# Completes browser logins (OAuth) of tools running in the container.
+#
+# These tools listen on a loopback port for the browser to come back with the
+# result. The browser runs on the host, so it can't reach that port. This runs
+# the tool, shows its login link, asks for the address the browser failed to
+# load, and requests it from inside the container.
+
+if test $# -eq 0; then
+	echo "Usage: contai-oauth COMMAND [ARG...]" >&2
+	echo "Example: contai-oauth opencode mcp auth my-server" >&2
+	exit 2
+fi
+
+tmp_dir=$(mktemp -d)
+log="$tmp_dir/log"
+pid=
+
+cleanup() {
+	if test -n "$pid"; then
+		kill "$pid" 2> /dev/null || true
+		wait "$pid" 2> /dev/null || true
+	fi
+	rm -rf "$tmp_dir"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# The output of the tool, without terminal control sequences nor the header and
+# footer that script adds.
+clean_log() {
+	sed '/^Script \(started\|done\) on /d; s/\x1b\[[0-9;?]*[a-zA-Z]//g' "$log" |
+		tr '\r' '\n'
+}
+
+find_login_url() {
+	clean_log |
+		grep -o 'https\{0,1\}://[^[:space:][:cntrl:]]*redirect_uri=[^[:space:][:cntrl:]]*' |
+		tail -n 1
+}
+
+# script takes the command as a single string, so quote each argument.
+command=
+for arg in "$@"; do
+	command="$command '$(printf '%s\n' "$arg" | sed "s/'/'\\\\''/g")'"
+done
+
+# Tools often print the link only when they have a terminal, so give them one.
+# The output goes to a file because spinners would garble the prompt below. That
+# terminal has no width by default, and some tools then print a letter per line,
+# so set a size that also avoids wrapping the link.
+touch "$log"
+SHELL=/bin/sh script --quiet --flush --return \
+	--command "stty cols 1000 rows 50; exec $command" \
+	--log-out "$log" < /dev/null > /dev/null 2>&1 &
+pid=$!
+
+echo "Waiting for the login link..."
+waited=0
+while test -z "$(find_login_url)"; do
+	# The command may be asking something, which would look like a hang.
+	if test "$waited" -eq 15; then
+		echo "There is no login link yet. This is the output so far:"
+		clean_log
+		cat <<- EOF
+
+			If the command is asking something, it can't be answered from here. Press
+			Ctrl-C, and log out first if you are already logged in. Otherwise, keep
+			waiting.
+		EOF
+	fi
+	waited=$((waited + 1))
+	if ! kill -0 "$pid" 2> /dev/null; then
+		status=0
+		wait "$pid" || status=$?
+		pid=
+		clean_log
+		echo "contai-oauth: the command finished without printing a login link" >&2
+		test "$status" -ne 0 || status=1
+		exit "$status"
+	fi
+	sleep 1
+done
+
+# The link may have been only partly written when it was found.
+sleep 1
+login_url=$(find_login_url)
+redirect=$(printf '%s\n' "$login_url" |
+	sed 's/.*[?&]redirect_uri=\([^&]*\).*/\1/; s/%3[Aa]/:/g; s/%2[Ff]/\//g; s/%5[Bb]/[/g; s/%5[Dd]/]/g')
+
+# Match the whole address: a prefix would also accept other machines, as in
+# http://localhost:80@example.com/.
+if ! printf '%s\n' "$redirect" |
+	grep -Eq '^http://(localhost|127\.0\.0\.1|\[::1])(:[0-9]+)?(/[^?#]*)?$'; then
+	echo "contai-oauth: can't complete a login that returns to $redirect" >&2
+	exit 1
+fi
+
+# Browsers add the slash when there is no path.
+case $redirect in
+http://*/*) ;;
+*) redirect=$redirect/ ;;
+esac
+
+cat << EOF
+
+1. Open this link in your browser and approve the access:
+
+$login_url
+
+2. The browser will then fail to load a page. Copy its full address, which
+   starts with $redirect, and paste it here.
+
+EOF
+
+while true; do
+	printf 'Address: '
+	if ! read -r callback; then
+		echo >&2
+		exit 1
+	fi
+	case $callback in
+	"$redirect"\?*) break ;;
+	*) echo "The address has to start with $redirect" >&2 ;;
+	esac
+done
+
+delivered_at=$(wc -c < "$log")
+
+# Send the address as it is: without the user's curl configuration, which could
+# follow redirects, and without expanding brackets and braces.
+if ! curl -q --globoff -fsS --noproxy '*' -o /dev/null "$callback"; then
+	clean_log
+	echo "contai-oauth: the command rejected the address or stopped waiting" >&2
+	exit 1
+fi
+
+echo "Address delivered. This is the output of the command from here on. If it is"
+echo "a server that keeps running, press Ctrl-C once the login is complete."
+
+# Always show the output, because some tools exit with 0 when the login fails.
+tail -c "+$((delivered_at + 1))" -f --pid="$pid" "$log" |
+	sed -u '/^Script done on /d'
+
+status=0
+wait "$pid" || status=$?
+pid=
+echo "The command finished with status $status. Check its output above to see if the"
+echo "login worked."
+test "$status" -eq 0 || exit "$status"
