@@ -1,0 +1,146 @@
+#!/bin/sh
+set -eu
+
+# Reads a passphrase from standard input, and gives it to gpg-agent for each
+# signing key in the store that needs it. With --check it reads nothing, and
+# only says if a passphrase is needed.
+#
+# Exit status:
+#   0   every signing key is ready to use
+#   1   it failed
+#   2   wrong usage
+#   10  only with --check: gpg-agent says that a key needs the passphrase.
+#       `docker exec` uses 1 and 125 to 127 for its own errors, so this can't
+#       be confused with them
+
+: "${CONTAI_GPG_EXTRA_SOCKET:=/run/contai-gpg/S.gpg-agent}"
+
+self=$(basename "$0")
+check=
+
+if test "${1:-}" = "--check"; then
+	check=1
+	shift
+fi
+
+if test $# -gt 0; then
+	echo "usage: $self [--check]" >&2
+	exit 2
+fi
+
+home=$(gpgconf --list-dirs homedir)
+preset=$(gpgconf --list-dirs libexecdir)/gpg-preset-passphrase
+
+# Use the socket of the AI container. gpg-agent has a separate cache for the
+# restricted connections, so the standard socket would tell about another one.
+ask_agent() {
+	gpg-connect-agent --no-autostart -S "$CONTAI_GPG_EXTRA_SOCKET" "$@" /bye
+}
+
+# The keygrip of each key that can sign and isn't expired (e) or revoked (r). In
+# the capabilities, lowercase is for the key itself and uppercase for the whole
+# set of keys.
+signing_keygrips() {
+	gpg --batch --no-autostart --with-colons --with-keygrip --list-secret-keys 2> /dev/null |
+		awk -F: '
+			$1 == "sec" || $1 == "ssb" {
+				signs = index($12, "s") && $2 !~ /^[er]/
+			}
+			$1 == "grp" && signs { print $10 }
+		'
+}
+
+# Print "ready" or "locked", or nothing without a valid answer for that key. A
+# key is ready if its passphrase is cached (1) or if it has none (C).
+key_state() {
+	ask_agent "KEYINFO $1" 2> /dev/null | awk -v grip="$1" '
+		$1 == "S" && $2 == "KEYINFO" && $3 == grip {
+			print ($7 == "1" || $8 == "C") ? "ready" : "locked"
+		}
+	'
+}
+
+# gpg-agent accepts any passphrase without checking it, so sign something with
+# it first. This uses the standard socket and its cache, because gpg-agent can't
+# remove a wrong passphrase from the restricted one.
+is_right_passphrase() {
+	# Some ECDSA keys don't accept a shorter hash than SHA-512.
+	digest=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+	digest=$digest$digest
+	signed=
+	printf '%s' "$passphrase" | "$preset" --preset "$1" || return 1
+	if gpg-connect-agent --no-autostart "SIGKEY $1" \
+		"SETHASH --hash=sha512 $digest" PKSIGN /bye 2> /dev/null |
+		LC_ALL=C awk '
+			$1 == "OK" { ok++ }
+			$1 == "ERR" { failed = 1 }
+			END { exit failed || ok != 3 }
+		'; then
+		signed=1
+	fi
+	"$preset" --forget "$1" || true
+	test -n "$signed"
+}
+
+if ! ask_agent > /dev/null 2>&1; then
+	echo "$self: gpg-agent doesn't answer on $CONTAI_GPG_EXTRA_SOCKET" >&2
+	exit 1
+fi
+
+found=
+locked=
+
+for grip in $(signing_keygrips); do
+	# The secret part of this key isn't here, as with an offline primary key.
+	if ! test -f "$home/private-keys-v1.d/$grip.key"; then
+		continue
+	fi
+
+	found=1
+
+	case $(key_state "$grip") in
+	ready) ;;
+	locked) locked="$locked $grip" ;;
+	*)
+		echo "$self: gpg-agent gave no valid answer about the key $grip" >&2
+		exit 1
+		;;
+	esac
+done
+
+if test -z "$found"; then
+	echo "$self: no usable signing key in the store. It needs the public and" >&2
+	echo "$self: the secret part of a key that isn't expired or revoked" >&2
+	exit 1
+fi
+
+if test -z "$locked"; then
+	exit 0
+fi
+
+if test -n "$check"; then
+	exit 10
+fi
+
+# Assigning to a variable that is in the environment would export it.
+unset passphrase
+passphrase=$(cat)
+
+if test -z "$passphrase"; then
+	echo "$self: the passphrase is empty" >&2
+	exit 1
+fi
+
+status=0
+
+for grip in $locked; do
+	if ! is_right_passphrase "$grip"; then
+		echo "$self: wrong passphrase for the key $grip" >&2
+		status=1
+	elif ! printf '%s' "$passphrase" | "$preset" --restricted --preset "$grip"; then
+		echo "$self: couldn't load the passphrase for the key $grip" >&2
+		status=1
+	fi
+done
+
+exit "$status"
