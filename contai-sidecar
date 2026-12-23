@@ -1,0 +1,305 @@
+#!/bin/sh
+set -eu
+
+# Manages contai's sidecars: containers that run next to the AI container, each
+# defined by a directory in $sidecars_dir. The README describes their files.
+
+self=$(basename "$0")
+sidecars_dir=~/.local/share/contai/sidecars
+
+usage() {
+	cat << USAGE
+Usage: $self COMMAND [NAME...]
+
+Without names, a command acts on every installed sidecar.
+
+Commands:
+  up [--print-opts]  start the sidecars that aren't running, and optionally
+                     print the docker run options needed to reach them
+  down               stop and remove the containers
+  status             show the state of the main containers
+  opts               print the options for the sidecars already running
+  build              build the images
+USAGE
+}
+
+warn() {
+	printf '%s: %s\n' "$self" "$1" >&2
+}
+
+is_valid_name() {
+	# The characters are listed because what a range matches depends on the
+	# locale.
+	case $1 in
+	'' | [_-]* | *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*) return 1 ;;
+	esac
+}
+
+# These files run on the host, and a link could point to a place that the AI
+# container can write to. Check this before using any of them.
+has_safe_files() {
+	if ! links=$(find "$sidecars_dir/$1" -type l) || test -n "$links"; then
+		warn "$1: ignored, symbolic links aren't allowed in $sidecars_dir/$1"
+		return 1
+	fi
+	if ! test -f "$sidecars_dir/$1/compose.yaml"; then
+		warn "$1: ignored, there is no $sidecars_dir/$1/compose.yaml"
+		return 1
+	fi
+}
+
+has_compose() {
+	if ! docker compose version > /dev/null 2>&1; then
+		warn "$1: the Docker Compose plugin (docker compose) is needed"
+		return 1
+	fi
+}
+
+in_sidecar_dir() {
+	(cd "$sidecars_dir/$name" && "$@")
+}
+
+compose() {
+	in_sidecar_dir docker compose -f compose.yaml -p "contai-$name" "$@"
+}
+
+# Set $id and $state for the main container of a sidecar. The state is one of
+# missing, foreign, unhealthy, warm (nothing to start) or cold, and $detail has
+# what Docker says about it.
+get_state() {
+	state=missing
+	detail='not created'
+	# Unlike inspect, this tells a missing container from a failing Docker.
+	id=$(docker ps -aq --no-trunc -f "name=^/contai-$name\$") || return 1
+	if test -z "$id"; then
+		return 0
+	fi
+
+	info=$(docker container inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{index .Config.Labels "com.docker.compose.project"}}' "$id") || return 1
+	read -r run_status health project << INFO
+$info
+INFO
+
+	detail=$run_status
+	if test "$health" != none; then
+		detail="$run_status, $health"
+	fi
+
+	if test "$project" != "contai-$name"; then
+		state=foreign
+		detail="$detail, but contai-$name isn't from this sidecar"
+	elif test "$run_status" != running; then
+		state=cold
+	else
+		case $health in
+		healthy | none) state=warm ;;
+		unhealthy) state=unhealthy ;;
+		*) state=cold ;;
+		esac
+	fi
+}
+
+start() {
+	# A new shell, so `set -e` works in env.sh even though the caller checks the
+	# result, which turns it off in a subshell. The trap also catches an env.sh
+	# that calls exit. The function keeps a `set --` in env.sh from changing the
+	# arguments used below.
+	# shellcheck disable=SC2016
+	in_sidecar_dir sh -ec '
+		load_env() { . ./env.sh; }
+		if test -f env.sh; then
+			trap "echo \"$1: env.sh failed\" >&2; exit 1" EXIT
+			load_env
+			trap - EXIT
+		fi
+		exec docker compose -f compose.yaml -p "$2" \
+			up -d --no-recreate --wait --wait-timeout 30
+	' sh "$self: $name" "contai-$name"
+}
+
+up_one() {
+	for hook in post-up bootstrap; do
+		path=$sidecars_dir/$name/$hook
+		if test -e "$path" && ! { test -f "$path" && test -x "$path"; }; then
+			warn "$name: $path isn't an executable file"
+			return 1
+		fi
+	done
+
+	get_state || return 1
+
+	if test "$state" = missing || test "$state" = cold; then
+		has_compose "$name" || return 1
+		if ! start; then
+			warn "$name: couldn't start, see above and: docker logs contai-$name"
+			return 1
+		fi
+		get_state || return 1
+	fi
+
+	case $state in
+	warm) ;;
+	missing)
+		warn "$name: compose.yaml needs a service with container_name: contai-$name"
+		return 1
+		;;
+	foreign)
+		warn "$name: a container called contai-$name exists, but isn't from this sidecar"
+		return 1
+		;;
+	*)
+		warn "$name: contai-$name is $detail, see: docker logs contai-$name"
+		warn "$name: to start it again, run first: $self down $name"
+		return 1
+		;;
+	esac
+
+	if test -e "$sidecars_dir/$name/post-up" && ! in_sidecar_dir ./post-up "$id"; then
+		warn "$name: $sidecars_dir/$name/post-up failed"
+		return 1
+	fi
+}
+
+# One argument per line, as in docker-run-opts.list.
+print_opts() {
+	opts_file=$sidecars_dir/$name/contai-opts.list
+	if test -e "$opts_file"; then
+		if ! test -f "$opts_file" || ! test -r "$opts_file"; then
+			warn "$name: can't read $opts_file"
+			return 1
+		fi
+		while IFS= read -r opt || test -n "$opt"; do
+			case $opt in
+			'' | \#*) ;;
+			*) printf '%s\n' "$opt" ;;
+			esac
+		done < "$opts_file"
+	fi
+
+	if test -f "$sidecars_dir/$name/bootstrap"; then
+		printf '%s\n' "--volume=$sidecars_dir/$name/bootstrap:/run/contai/bootstrap.d/$name:ro"
+	fi
+}
+
+run_command() {
+	case $command in
+	up)
+		# Only the options may reach standard output. Descriptor 3 is closed
+		# for the hooks, or a process they leave behind would keep the caller
+		# waiting for more options. This uses exec in a subshell because bash
+		# 3.2 leaks the original descriptors if the function is redirected.
+		(
+			exec >&2 3>&-
+			up_one
+		) || return 1
+		if test -n "$want_opts"; then
+			print_opts >&3 || return 1
+		fi
+		;;
+	down | build)
+		if ! compose "$command"; then
+			warn "$name: $command failed"
+			return 1
+		fi
+		;;
+	status)
+		get_state || return 1
+		printf '%s: %s\n' "$name" "$detail"
+		;;
+	opts)
+		get_state || return 1
+		if test "$state" != warm; then
+			warn "$name: no options, the container is $detail"
+			return 1
+		fi
+		print_opts
+		;;
+	esac
+}
+
+command=${1:-}
+case $command in
+up | down | status | opts | build) shift ;;
+-h | --help | help)
+	usage
+	exit 0
+	;;
+*)
+	usage >&2
+	exit 2
+	;;
+esac
+
+want_opts=
+if test "$command" = up && test "${1:-}" = --print-opts; then
+	want_opts=1
+	shift
+fi
+
+if test -L "$sidecars_dir"; then
+	warn "ignoring all the sidecars, $sidecars_dir can't be a symbolic link"
+	exit 1
+fi
+
+failed=0
+names=
+
+if test $# -gt 0; then
+	for name in "$@"; do
+		if ! is_valid_name "$name"; then
+			warn "invalid sidecar name: $name"
+			exit 2
+		fi
+		if ! test -d "$sidecars_dir/$name"; then
+			warn "unknown sidecar: $name"
+			exit 2
+		fi
+		names="$names $name"
+	done
+else
+	for dir in "$sidecars_dir"/*; do
+		if ! test -d "$dir" && ! test -L "$dir"; then
+			continue
+		fi
+		name=${dir##*/}
+		if is_valid_name "$name"; then
+			names="$names $name"
+		else
+			warn "ignoring $dir, its name isn't valid"
+			failed=1
+		fi
+	done
+fi
+
+if test -z "$names"; then
+	exit "$failed"
+fi
+
+if ! command -v docker > /dev/null 2>&1; then
+	warn "docker not found, it's needed for the sidecars"
+	exit 1
+fi
+
+case $command in
+down | build) has_compose "$command" || exit 1 ;;
+esac
+
+# These would make Compose use other files or settings than the sidecar's.
+unset COMPOSE_FILE COMPOSE_PATH_SEPARATOR COMPOSE_PROJECT_NAME \
+	COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE \
+	COMPOSE_IGNORE_ORPHANS COMPOSE_REMOVE_ORPHANS COMPOSE_COMPATIBILITY
+
+# The same defaults as build.sh, to use as build arguments in compose.yaml.
+: "${CONTAI_UID:=$(id -u)}" "${CONTAI_USER:=$(id -un)}"
+: "${CONTAI_GID:=$(id -g)}" "${CONTAI_GROUP:=$(id -gn)}"
+export CONTAI_UID CONTAI_USER CONTAI_GID CONTAI_GROUP
+
+exec 3>&1
+
+for name in $names; do
+	if ! has_safe_files "$name" || ! run_command; then
+		failed=1
+	fi
+done
+
+exit "$failed"
