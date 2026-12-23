@@ -97,7 +97,40 @@ enable_rtk_copilot() {
 	fi
 }
 
+# contai mounts the bootstrap file of each working sidecar here, under the name
+# of the sidecar. Like the RTK setup, a hook must never wait for input or stop
+# the container from starting. Its output goes to standard error, to keep it
+# out of the output of the tool.
+run_sidecar_hooks() {
+	# The timeout of uutils, the default in Ubuntu 25.10, doesn't kill a hook
+	# that ignores SIGTERM, so prefer the GNU one.
+	timeout_cmd=timeout
+	if command -v gnutimeout > /dev/null 2>&1; then
+		timeout_cmd=gnutimeout
+	fi
+
+	for hook in /run/contai/bootstrap.d/*; do
+		if ! test -f "$hook" || ! test -x "$hook"; then
+			continue
+		fi
+
+		hook_status=0
+		"$timeout_cmd" -k 5 60 "$hook" < /dev/null >&2 || hook_status=$?
+
+		case $hook_status in
+		0) ;;
+		124 | 137)
+			printf 'contai: the bootstrap of the sidecar %s timed out\n' "${hook##*/}" >&2
+			;;
+		*)
+			printf 'contai: the bootstrap of the sidecar %s failed\n' "${hook##*/}" >&2
+			;;
+		esac
+	done
+}
+
 enable_rtk
+run_sidecar_hooks
 
 if test -n "$tool"; then
 	exec "$tool" "$@"
