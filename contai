@@ -20,24 +20,30 @@ run_opts_file="$data_dir/docker-run-opts.list"
 mkdir -p "$home_dir"
 touch "$env_file" "$run_opts_file"
 
-# Follow $run_opts_file through any symbolic links, to learn where it really
-# lives. Config managers such as GNU Stow leave it as a link into a dotfiles
-# directory, which may well be the directory being mounted below.
-opts_path=$run_opts_file
-hops=0
+# Print where a file really lives, following it through any symbolic links.
+follow_links() {
+	path=$1
+	hops=0
 
-while test -L "$opts_path"; do
-	hops=$((hops + 1))
-	if test "$hops" -gt 40; then
-		echo "contai: too many symbolic links to follow from $run_opts_file" >&2
-		exit 1
-	fi
-	target=$(readlink "$opts_path")
-	case $target in
-	/*) opts_path=$target ;;
-	*) opts_path=$(dirname "$opts_path")/$target ;;
-	esac
-done
+	while test -L "$path"; do
+		hops=$((hops + 1))
+		if test "$hops" -gt 40; then
+			echo "contai: too many symbolic links to follow from $1" >&2
+			return 1
+		fi
+		target=$(readlink "$path")
+		case $target in
+		/*) path=$target ;;
+		*) path=$(dirname "$path")/$target ;;
+		esac
+	done
+
+	printf '%s\n' "$path"
+}
+
+# Config managers such as GNU Stow leave the options file as a link into a
+# dotfiles directory, which may well be the directory being mounted below.
+opts_path=$(follow_links "$run_opts_file")
 
 # The current directory is mounted writable further down. If it holds either
 # the options file or the directory the link to it lives in, whatever runs in
@@ -69,18 +75,53 @@ for exposed in "$data_dir_real" "$opts_dir_real"; do
 	esac
 done
 
+# The files of the sidecars run on the host, so they can't be writable from the
+# container either. Starting inside the data directory would mount them, or
+# would let the container create them. Only the container home is fine, as it's
+# always mounted.
+if test -e "$data_dir/sidecars" || test -L "$data_dir/sidecars"; then
+	case $pwd_real/ in
+	"$data_dir_real"/home/*) ;;
+	"$data_dir_real"/*)
+		echo "contai: refusing to run from $pwd_real" >&2
+		echo "contai: it's inside $data_dir_real, which holds the sidecars," >&2
+		echo "contai: and whatever runs in the container could change files" >&2
+		echo "contai: that run on the host" >&2
+		exit 1
+		;;
+	esac
+fi
+
 # One argument per line, taken verbatim: no splitting, so no quoting rules
 # and paths may contain spaces.
 run_opts=()
 
-while IFS= read -r opt || test -n "$opt"; do
-	case $opt in
-	'' | \#*)
-		continue
-		;;
-	esac
-	run_opts+=("$opt")
-done < "$run_opts_file"
+read_opts() {
+	while IFS= read -r opt || test -n "$opt"; do
+		case $opt in
+		'' | \#*)
+			continue
+			;;
+		esac
+		run_opts+=("$opt")
+	done
+}
+
+# Start the sidecars and get the options to reach the ones that work. A failing
+# sidecar has already printed a warning, and must not stop contai.
+#
+# The helper is next to the real script. This uses BASH_SOURCE because $0 has no
+# directory in `bash contai`, even if bash finds the script in PATH, and the
+# helper would then be taken from the current directory.
+contai_path=$(follow_links "${BASH_SOURCE[0]}")
+sidecar_helper=$(dirname "$contai_path")/contai-sidecar
+
+if test -x "$sidecar_helper"; then
+	sidecar_opts=$("$sidecar_helper" up --print-opts) || true
+	read_opts <<< "$sidecar_opts"
+fi
+
+read_opts < "$run_opts_file"
 
 cmd=(contai:latest /usr/local/bin/contai-bootstrap)
 
@@ -88,8 +129,17 @@ if test -n "$tool"; then
 	cmd+=("$tool")
 fi
 
+# Starting the sidecars can take a while. In the meantime, another container
+# that can write to the parent of this directory could have replaced it with a
+# link to one that was refused above.
+if test "$(cd "$PWD" 2> /dev/null && pwd -P)" != "$pwd_real"; then
+	echo "contai: refusing to run, $PWD changed while starting" >&2
+	exit 1
+fi
+
 # The options from $run_opts_file come last, so they can override the ones above,
 # including the ones doing the sandboxing. That is deliberate, and documented.
+# The options of the sidecars come just before them, for the same reason.
 #
 # They go through the ${a[@]+"${a[@]}"} guard because the file is empty for
 # anyone who has not put anything in it, and expanding an empty array under
