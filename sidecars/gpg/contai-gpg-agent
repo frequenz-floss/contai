@@ -1,0 +1,71 @@
+#!/bin/sh
+set -eu
+
+# Runs a gpg-agent with the secret keys, as the main process of the sidecar.
+#
+# The AI container only gets the extra socket. gpg-agent serves it in restricted
+# mode: it signs and decrypts, but refuses to export, import or delete keys, and
+# to change a passphrase.
+
+: "${CONTAI_GPG_CACHE_TTL:=604800}"
+: "${CONTAI_GPG_EXTRA_SOCKET:=/run/contai-gpg/S.gpg-agent}"
+
+socket_dir=$(dirname "$CONTAI_GPG_EXTRA_SOCKET")
+
+# A volume created by an image for another user keeps its old owner, and nothing
+# here runs as root to change it.
+if ! test -w "$socket_dir"; then
+	echo "contai-gpg: $(id -un) can't write to $socket_dir" >&2
+	echo "contai-gpg: close the sessions using it, and remove the old volume:" >&2
+	echo "contai-gpg:   contai-sidecar down gpg" >&2
+	echo "contai-gpg:   docker volume rm contai-gpg-sock" >&2
+	exit 1
+fi
+
+# shellcheck disable=SC2317,SC2329  # called by the trap below
+stop() {
+	gpgconf --kill gpg-agent > /dev/null 2>&1 || true
+	exit 0
+}
+
+trap stop INT TERM
+
+# Ask the socket that the AI container uses. Another agent could be answering
+# on the standard one.
+agent_answers() {
+	timeout 15 gpg-connect-agent --no-autostart \
+		-S "$CONTAI_GPG_EXTRA_SOCKET" /bye > /dev/null 2>&1
+}
+
+# The passphrase comes from contai-gpg-preset, and only --max-cache-ttl limits
+# how long it stays. Nobody can answer a pinentry here, so use one that always
+# fails: signing without the passphrase must fail instead of waiting.
+#
+# This fails if another agent uses the standard socket of the same store.
+if ! gpg-agent --daemon --no-detach \
+	--disable-scdaemon \
+	--allow-preset-passphrase \
+	--pinentry-program /bin/false \
+	--max-cache-ttl "$CONTAI_GPG_CACHE_TTL" \
+	--extra-socket "$CONTAI_GPG_EXTRA_SOCKET"; then
+	echo "contai-gpg: couldn't start gpg-agent, maybe another one is using" >&2
+	echo "contai-gpg: the key store. To stop it, run on the host:" >&2
+	echo "contai-gpg:   gpgconf --homedir ~/.local/share/contai/gpg --kill all" >&2
+	exit 1
+fi
+
+if ! agent_answers; then
+	echo "contai-gpg: gpg-agent doesn't answer on $CONTAI_GPG_EXTRA_SOCKET" >&2
+	exit 1
+fi
+
+# gpg-agent goes to the background even with --no-detach. Exit when it stops
+# answering, so Docker restarts the container. The shell only runs a trap
+# between commands or in `wait`, so sleep in the background to stop quickly.
+while agent_answers; do
+	sleep 30 &
+	wait "$!" || true
+done
+
+echo "contai-gpg: gpg-agent stopped" >&2
+exit 1
