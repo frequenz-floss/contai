@@ -1,6 +1,15 @@
 #!/bin/sh
 set -eu
 
+if test -f "$HOME/.profile"; then
+	# Profiles aren't written for `set -eu`: an unset variable or a failing
+	# command in one would stop the container from starting.
+	set +eu
+	# shellcheck source=/dev/null
+	. "$HOME/.profile"
+	set -eu
+fi
+
 tool=
 
 # The RTK version that last set up the global configuration successfully.
