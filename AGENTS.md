@@ -180,13 +180,14 @@ docker run \
 ### Dockerfile
 
 #### Base Image
-- Use explicit Ubuntu version: `ubuntu:25.10`
+- Use the latest Ubuntu LTS, with an explicit version: `ubuntu:26.04`. The other
+  releases only get security updates for 9 months
 - Never use `ubuntu:latest` - specify version number
-- Update version when new Ubuntu releases are available
+- Update the version in every Dockerfile when a new LTS is released
 
 #### Build Arguments
 ```dockerfile
-ARG UBUNTU_VERSION=25.10
+ARG UBUNTU_VERSION=26.04
 ARG UID
 ARG USERNAME
 ARG GID
@@ -229,7 +230,7 @@ image-wide location when the image is built as `root`.
 
 #### Example Dockerfile Pattern
 ```dockerfile
-ARG UBUNTU_VERSION=25.10
+ARG UBUNTU_VERSION=26.04
 
 FROM ubuntu:${UBUNTU_VERSION}
 
