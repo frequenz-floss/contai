@@ -180,6 +180,16 @@ way inside and outside the container, and configuration that records absolute
 paths stays valid. The contents are still the container's own: `~` inside the
 container is the persistent directory above, not your host home directory.
 
+[AgentRinse](https://github.com/vincentkoc/agentrinse) can inventory OpenCode logs
+and snapshots in the persistent home. Run its stateless audit from a project directory.
+
+```sh
+contai agentrinse audit --providers opencode --no-state --redact --json
+```
+
+The report goes to standard output. Run host worktree maintenance on the host,
+where processes using the checkout are visible.
+
 ## RTK Setup
 
 `contai` initializes RTK at container startup, not at image build time. This is

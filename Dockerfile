@@ -85,6 +85,7 @@ RUN npm install -g \
 	@github/copilot@latest \
 	@google/gemini-cli@latest \
 	@openai/codex@latest \
+	agentrinse@1.4.0 \
 	opencode-ai@latest && \
 	rm -rf /tmp/opencode
 
