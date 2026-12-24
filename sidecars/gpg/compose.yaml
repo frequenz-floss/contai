@@ -1,0 +1,46 @@
+services:
+  gpg:
+    container_name: contai-gpg
+    build:
+      context: .
+      args:
+        UID: ${CONTAI_UID}
+        USERNAME: ${CONTAI_USER}
+        GID: ${CONTAI_GID}
+        GROUPNAME: ${CONTAI_GROUP}
+    environment:
+      CONTAI_GPG_CACHE_TTL: ${CONTAI_GPG_CACHE_TTL:-604800}
+    volumes:
+      # The key store. Never mount it into the AI container.
+      - type: bind
+        source: ~/.local/share/contai/gpg
+        target: /gnupg
+        bind:
+          create_host_path: false
+      # The only thing shared with the AI container.
+      - socket:/run/contai-gpg
+    healthcheck:
+      test:
+        - CMD
+        - gpg-connect-agent
+        - --no-autostart
+        - -S
+        - /run/contai-gpg/S.gpg-agent
+        - /bye
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Check every second at the beginning, to start quickly. This needs
+      # Docker Engine 25.
+      start_period: 10s
+      start_interval: 1s
+    restart: unless-stopped
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 256m
+
+volumes:
+  socket:
+    name: contai-gpg-sock

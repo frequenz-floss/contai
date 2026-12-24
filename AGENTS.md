@@ -29,6 +29,7 @@ contai/
 ├── contai-bootstrap       # Runtime container bootstrap: RTK setup, sidecar hooks
 ├── contai-oauth           # Completes browser logins from inside the container
 ├── contai-sidecar         # Manages the user-defined sidecars, on the host
+├── sidecars/gpg/          # Sidecar that signs with GPG, users install a copy
 ├── requirements-pre-commit.txt  # pre-commit itself, pinned
 └── agent-instructions.md  # Global agent instructions for end users
 ```
@@ -69,6 +70,9 @@ This project has no test suite. Changes should be verified by:
 8. Verifying sidecars work, with the `hello` example in the README:
    `./contai curl http://hello:8080/`, both when it has to start and when it's
    already running
+9. Verifying the GPG sidecar, when changing it: the commands in "Checking It" in
+   the README, and `docker exec contai-gpg contai-gpg-preset --check`, which
+   exits with 0 when the passphrase is cached
 
 ## Linting
 
@@ -257,6 +261,8 @@ The container uses these host directories:
   argument per line, appended after contai's own (see README.md)
 - `~/.local/share/contai/sidecars/<name>/`: Sidecar definitions, trusted code
   that runs on the host (see README.md)
+- `~/.local/share/contai/gpg`: Key store of the GPG sidecar. Never mount it into
+  the AI container
 
 ## Adding New Features
 
@@ -298,6 +304,20 @@ files of that sidecar. When changing it, keep these properties:
 - A failing sidecar never stops `contai`, and gets no options
 - `contai` finds it next to its own real path, never through `PATH` or the
   current directory, and prints nothing about it when no sidecar is installed
+
+Everything specific to GPG is in `sidecars/gpg/`, except the `gnupg` package in
+the main `Dockerfile`. When changing it, keep these properties:
+- The passphrase only travels through standard input, never through `env.sh`,
+  the environment, an argument or a file
+- `post-up` only asks the keyring when `contai-gpg-preset --check` exits with
+  10, as `docker exec` uses other codes for its own errors
+- `gpg-agent` keeps a separate cache for the restricted socket. The passphrase
+  has to be loaded with `--restricted`, and `--forget` can't remove it from
+  there, so check it in the normal cache first
+- Never reload `gpg-agent` (`SIGHUP`, `RELOADAGENT`): it forgets command
+  line options such as `--max-cache-ttl`
+- The image has a pinentry, as `gpg-agent` depends on one.
+  `--pinentry-program /bin/false` makes signing fail instead of waiting
 
 `SECURITY.md` owns everything about security: what `contai` protects, its limits
 and the rules to use it safely. Link to it from other files instead of repeating
