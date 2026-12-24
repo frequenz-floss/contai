@@ -104,7 +104,7 @@ enable_rtk_copilot() {
 run_sidecar_hooks() {
 	# The timeout of uutils, the default in Ubuntu 25.10, doesn't kill a hook
 	# that ignores SIGTERM, so prefer the GNU one.
-	timeout_cmd=timeout
+	timeout_cmd='timeout'
 	if command -v gnutimeout > /dev/null 2>&1; then
 		timeout_cmd=gnutimeout
 	fi
