@@ -33,6 +33,13 @@ system (i.e. normal people).
 - **Symlink-friendly**: Can be symlinked as different tool names (e.g.,
   `opencode` symlink runs OpenCode directly)
 
+## Security
+
+The sandbox has limits that you should know before you rely on it. For example,
+the AI container can change your project, and it has access to the network. See
+[Security](SECURITY.md) for what `contai` protects, how to use it safely, and
+how to report a vulnerability.
+
 ## Requirements
 
 On the host you need [Docker](https://docs.docker.com/engine/install/), usable
@@ -87,11 +94,9 @@ cp contai-sidecar ~/bin/
 export PATH="$HOME/bin:$PATH"
 ```
 
-These scripts run on the host, outside the sandbox, so the AI container must not
-be able to change them. Don't start `contai` in the directory where they are
-installed, or in one that contains it, because the current directory is mounted
-writable. For the same reason, copy the scripts instead of linking to a clone of
-this repository where you also use AI tools.
+Don't start `contai` in the directory where you install these scripts. See
+[Using `contai` Safely](SECURITY.md#using-contai-safely) for this and other
+rules.
 
 ### Optional: Create Symlinks for Direct Tool Access
 
@@ -291,23 +296,8 @@ myhost:10.0.0.1
 
 These are passed after contai's own options, so they win where docker lets a
 later option override an earlier one. That includes the options that make
-this a sandbox at all: `--cap-drop=ALL`, `--security-opt=no-new-privileges`,
-`--user`, and which directories are mounted. Putting `--privileged` or
-`--user=root` in here gives away most of the point of contai, and so does
-mounting this file, or any directory holding it, into the container: whatever
-runs there could then choose the options of every later run.
-
-Short of mounting it yourself, nothing running in the container can reach this
-file, as only the current directory and the container home are mounted. The
-remaining way to expose it is starting contai from a directory that contains
-it, `~/.local` for instance, since the current directory is mounted writable:
-whatever runs in the container could then pick the options of the next run,
-and escape. contai refuses to start from such a directory rather than allowing
-it.
-
-That check exists to catch the easy mistake, not to be a boundary. It follows
-symbolic links to find where the file really lives, but it cannot account for
-every way of making it writable from the container, and does not try to.
+this a sandbox at all, so read [Using `contai`
+Safely](SECURITY.md#using-contai-safely) before adding any.
 
 ### Mounting Directories
 
@@ -323,9 +313,8 @@ example: they name their interpreter by absolute path in `pyvenv.cfg` and
 container when its interpreter is reachable at a single path that exists in
 both.
 
-Prefer `:ro` for anything the host executes. A writable mount lets whatever
-runs in the container replace a binary, a cached package or a sourced shell
-snippet that the host later runs, which defeats the point of the sandbox.
+Some directories are not safe to mount, or only with `:ro`. See [Using `contai`
+Safely](SECURITY.md#using-contai-safely).
 
 ## Sidecars
 
@@ -338,6 +327,9 @@ You define each sidecar with a directory,
 directory exists. `contai` starts the enabled sidecars before the AI container,
 and leaves them running for the next launch. If a sidecar fails, `contai` prints
 a warning and starts without it.
+
+The files of a sidecar run on the host, with your user. Read about the [security
+of sidecars](SECURITY.md#sidecars) before you install or write one.
 
 This needs `contai-sidecar` installed in the same directory as the real `contai`
 script, and the Docker Compose plugin. If you are upgrading `contai`, run
@@ -393,7 +385,8 @@ contai curl http://hello:8080/
 ### Writing a Sidecar
 
 The name of the directory can only have lowercase letters, digits, `_` and `-`,
-and must start with a letter or a digit. These are the files `contai` uses:
+and must start with a letter or a digit. The directory can't be a symbolic link
+or contain one. These are the files `contai` uses:
 
 | File               | Purpose                                                |
 | ------------------ | ------------------------------------------------------ |
@@ -467,28 +460,8 @@ change until you remove them. To update a whole sidecar:
 To remove one, do the first two steps and delete its directory. Its images and
 volumes stay in Docker until you remove them.
 
-### Security and Limits
+### Limits
 
-- The files of a sidecar are code that you trust: they run on the host, with
-  your user. Never mount them, or the secrets they use, into the AI container.
-  The exception is `bootstrap`, which `contai` mounts read-only: the AI
-  container can read it, so don't put secrets in it.
-  Two checks catch the easy mistakes. `contai-sidecar` rejects a sidecar with
-  symbolic links, and when there is a `sidecars` directory, `contai` refuses to
-  start inside `~/.local/share/contai`, except in `home`.
-- `contai` doesn't check the directory where `contai` and `contai-sidecar` are
-  installed, so [don't start it there](#installation).
-- An image tag, such as `busybox:1.37` in the example, can point to a different
-  image later. To always use the same one, pin its digest with
-  `image: busybox:1.37@sha256:...`.
-- `contai` doesn't harden the sidecars. Each `compose.yaml` has to set its own
-  options, as the example does.
-- A secret passed through `env.sh` is stored in the configuration of the
-  container. Anyone who can use Docker on the host can see it with
-  `docker inspect`.
-- Anything on the network of a sidecar can use its service, if the service
-  doesn't ask for authentication. The network works in both directions, so the
-  sidecar can also reach the ports open in the AI container.
 - `contai` doesn't detect conflicts between sidecars, or between a sidecar and
   your own options. For example, Docker refuses to start the AI container with
   both `--network=host` and the network of a sidecar.
