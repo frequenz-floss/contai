@@ -17,3 +17,17 @@ updates:
     directory: /
     schedule:
       interval: weekly
+
+  # The Ubuntu version of the images. Dependabot ignores the versions after the
+  # one that the "latest" tag points to, which is always an LTS. The group
+  # updates all the images in the same pull request.
+  - package-ecosystem: docker
+    directories:
+      - /
+      - /sidecars/*
+    schedule:
+      interval: weekly
+    groups:
+      ubuntu:
+        patterns:
+          - ubuntu
