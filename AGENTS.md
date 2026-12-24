@@ -22,6 +22,7 @@ contai/
 ├── .pre-commit-config.yaml  # shfmt and shellcheck hooks, pinned
 ├── AGENTS.md              # This file - AI agent instructions
 ├── README.md              # Project documentation
+├── SECURITY.md            # Vulnerability reports, threat model and safe use
 ├── Dockerfile             # Container definition with dev tools
 ├── build.sh               # Build script with user permission handling
 ├── contai                 # Container runner script
@@ -296,6 +297,11 @@ files of that sidecar. When changing it, keep these properties:
 - A failing sidecar never stops `contai`, and gets no options
 - `contai` finds it next to its own real path, never through `PATH` or the
   current directory, and prints nothing about it when no sidecar is installed
+
+`SECURITY.md` owns everything about security: what `contai` protects, its limits
+and the rules to use it safely. Link to it from other files instead of repeating
+it. Update it when a change affects the mounts, the `docker run` options, the
+checks before starting, the sidecars, or how the image gets its tools.
 
 **Important**: When making any changes to the project, especially structural changes
 (adding/removing files, changing build process, modifying project conventions), update
