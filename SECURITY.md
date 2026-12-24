@@ -79,7 +79,9 @@ follow these rules:
 - Build, test and run the project in `contai` too. If you need to do it on the
   host, review the changes first. `git diff` doesn't show ignored files or
   anything inside `.git`, so check those too.
-- Never run programs from the container home on the host.
+- Never run programs from the container home on the host, or use its
+  configuration there, for example by setting `HOME` or `GNUPGHOME`. The
+  configuration of `git` and `gpg` can also run commands.
 - Use credentials with few permissions that are easy to revoke, or keep them in
   a [sidecar](#sidecars).
 - Don't start `contai` in the directory where `contai` and `contai-sidecar` are
@@ -132,3 +134,11 @@ When you write or install a sidecar:
 - Remember that a secret passed through `env.sh` is stored in the configuration
   of the container. Anyone who can use Docker on the host can see it with
   `docker inspect`.
+
+### Included Sidecars
+
+Each [sidecar included in this repository](README.md#included-sidecars) explains
+what it protects and its limits in the "Security" section of its own README.
+Breaking what a sidecar protects is a vulnerability too, and its limits are
+already known, as with the [guarantees](#guarantees) and [limits](#limits) of
+`contai`.

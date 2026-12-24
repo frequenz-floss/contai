@@ -30,6 +30,8 @@ system (i.e. normal people).
 - **Sidecars**: Starts your own containers next to the AI one, for example to
   give it access to a service without giving it the credentials (see
   [Sidecars](#sidecars))
+- **GPG Signing**: Signs commits with a key that the AI container can't read,
+  using an [included sidecar](#included-sidecars)
 - **Symlink-friendly**: Can be symlinked as different tool names (e.g.,
   `opencode` symlink runs OpenCode directly)
 
@@ -335,6 +337,14 @@ This needs `contai-sidecar` installed in the same directory as the real `contai`
 script, and the Docker Compose plugin. If you are upgrading `contai`, run
 `./build.sh` again too, as older images ignore the `bootstrap` file of the
 sidecars.
+
+### Included Sidecars
+
+This repository includes these optional sidecars. Each one has its own
+instructions:
+
+- [GPG](sidecars/gpg/README.md): signs commits without having the secret key in
+  the AI container.
 
 ### Example
 
