@@ -79,7 +79,9 @@ follow these rules:
 - Build, test and run the project in `contai` too. If you need to do it on the
   host, review the changes first. `git diff` doesn't show ignored files or
   anything inside `.git`, so check those too.
-- Never run programs from the container home on the host.
+- Never run programs from the container home on the host, or use its
+  configuration there, for example by setting `HOME` or `GNUPGHOME`. The
+  configuration of `git` and `gpg` can also run commands.
 - Use credentials with few permissions that are easy to revoke, or keep them in
   a [sidecar](#sidecars).
 - Don't start `contai` in the directory where `contai` and `contai-sidecar` are
@@ -132,3 +134,27 @@ When you write or install a sidecar:
 - Remember that a secret passed through `env.sh` is stored in the configuration
   of the container. Anyone who can use Docker on the host can see it with
   `docker inspect`.
+
+### Signing With GPG
+
+The [GPG sidecar](README.md#signing-commits-with-gpg) keeps the secret key and
+its passphrase out of the AI container. The key store is only mounted in the
+sidecar, which has no network. The passphrase goes to the sidecar through
+standard input, never through a file, an argument or an environment variable. A
+way to get the key or the passphrase from the AI container is a vulnerability.
+
+These are its limits:
+
+- Anything in the AI container can sign anything while the passphrase is cached,
+  not only commits. Use a subkey that you can revoke alone, and a shorter
+  [`CONTAI_GPG_CACHE_TTL`](README.md#configuring-it) if a week is too long.
+- The AI container can use any secret key in the store that has no passphrase,
+  or the same one as the signing key. For example, it could decrypt with an
+  encryption subkey. Only keep the signing subkey there.
+- All the sessions share one `gpg-agent`. A hostile process can open many
+  connections to block signing for the others, or to make the sidecar restart
+  and lose the passphrase.
+- The passphrase is only as safe as your keyring. If the keyring unlocks when
+  you log in, as GNOME Keyring does by default, anything that runs with your
+  user on the host can read the passphrase. KeePassXC can lock by itself or ask
+  before giving it.
