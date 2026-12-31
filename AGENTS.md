@@ -16,7 +16,7 @@ Read README.md for complete project documentation including features and usage.
 ```
 contai/
 ├── .editorconfig          # shfmt/editor settings
-├── .github/dependabot.yml # Weekly bumps of actions, hooks and pre-commit
+├── .github/dependabot.yml # Weekly bumps of actions, hooks, pre-commit, Ubuntu
 ├── .github/shellcheck-matcher.json  # CI: shellcheck output to annotations
 ├── .github/workflows/     # CI: the pre-commit hooks, reported as annotations
 ├── .pre-commit-config.yaml  # shfmt and shellcheck hooks, pinned
@@ -184,11 +184,11 @@ docker run \
 - Use the latest Ubuntu LTS, with an explicit version: `ubuntu:26.04`. The other
   releases only get security updates for 9 months
 - Never use `ubuntu:latest` - specify version number
-- Update the version in every Dockerfile when a new LTS is released
+- Write the version in `FROM`, not in an `ARG`, or Dependabot can't update it. It
+  opens a pull request when the `latest` tag of the image moves to a new LTS
 
 #### Build Arguments
 ```dockerfile
-ARG UBUNTU_VERSION=26.04
 ARG UID
 ARG USERNAME
 ARG GID
@@ -231,9 +231,7 @@ image-wide location when the image is built as `root`.
 
 #### Example Dockerfile Pattern
 ```dockerfile
-ARG UBUNTU_VERSION=26.04
-
-FROM ubuntu:${UBUNTU_VERSION}
+FROM ubuntu:26.04
 
 ARG UID
 ARG GID
