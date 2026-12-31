@@ -1,0 +1,39 @@
+#!/bin/sh
+set -eu
+
+# Gives the passphrase of the signing key to gpg-agent. This runs at every
+# launch, but only asks the keyring when gpg-agent doesn't have the passphrase.
+
+container=$1
+
+: "${CONTAI_GPG_SECRET_CMD:=secret-tool lookup cli-id contai-gpg-secret}"
+
+# With a timeout, so a gpg-agent that doesn't respond can't block contai.
+status=0
+docker exec "$container" timeout 15 contai-gpg-preset --check || status=$?
+
+case $status in
+0) exit 0 ;;
+10) ;;
+*)
+	echo "gpg: couldn't check if gpg-agent has the passphrase" >&2
+	exit 1
+	;;
+esac
+
+# If the user's environment has a variable with this name, assigning to it would
+# export the passphrase.
+unset passphrase
+
+if ! passphrase=$(eval "$CONTAI_GPG_SECRET_CMD") || test -z "$passphrase"; then
+	echo "gpg: couldn't get the passphrase with: $CONTAI_GPG_SECRET_CMD" >&2
+	exit 1
+fi
+
+# Only use standard input. Other processes can see arguments and environment
+# variables.
+if ! printf '%s' "$passphrase" |
+	docker exec -i "$container" timeout 15 contai-gpg-preset; then
+	echo "gpg: couldn't give the passphrase to gpg-agent" >&2
+	exit 1
+fi
